@@ -1,0 +1,70 @@
+version: 2
+
+sources:
+  - name: silver_cdr
+    description: "Cleaned and enriched CDR data — output of the Spark Silver job, loaded into Postgres by the Airflow DAG."
+    schema: silver
+    tables:
+      - name: cdr_silver
+        description: "One row per validated CDR event."
+        columns:
+          - name: cdr_id
+            description: "Unique identifier for each CDR record."
+            tests:
+              - unique
+              - not_null
+
+          - name: caller_msisdn
+            description: "Calling party mobile number."
+            tests:
+              - not_null
+
+          - name: callee_msisdn
+            description: "Called party mobile number."
+            tests:
+              - not_null
+
+          - name: call_start_ts
+            description: "Timestamp when the call/session started."
+            tests:
+              - not_null
+
+          - name: duration_seconds
+            description: "Call duration in seconds (0 for SMS, capped at 7200 for voice)."
+
+          - name: call_type
+            description: "Type of communication event."
+            tests:
+              - not_null
+              - accepted_values:
+                  values: ["VOICE", "SMS", "DATA"]
+
+          - name: cell_tower_id
+            description: "Serving cell tower identifier."
+
+          - name: roaming_flag
+            description: "1 if the subscriber is roaming, 0 otherwise."
+            tests:
+              - accepted_values:
+                  values: [0, 1]
+
+          - name: call_status
+            description: "Outcome of the call attempt."
+            tests:
+              - not_null
+              - accepted_values:
+                  values: ["CONNECTED", "DROPPED", "BUSY", "NO_ANSWER"]
+
+          - name: caller_operator
+            description: "Mobile operator derived from MSISDN prefix."
+
+          - name: city
+            description: "City derived from cell tower ID prefix."
+
+          - name: call_category
+            description: "Business category: billable_voice, billable_data, billable_sms, quality_incident, unanswered."
+
+          - name: ingestion_date
+            description: "Partition date YYYY-MM-DD."
+            tests:
+              - not_null

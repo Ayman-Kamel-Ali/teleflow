@@ -1,0 +1,114 @@
+version: "3.8"
+
+# ── TeleFlow Docker Compose Stack ──────────────────────────────────────────────
+# Services: PostgreSQL · Airflow (webserver + scheduler) · Spark (standalone)
+#
+# Usage:
+#   docker compose up -d
+#   Open Airflow UI: http://localhost:8080  (admin / admin)
+#   Open Spark UI:   http://localhost:8081
+
+x-airflow-common: &airflow-common
+  image: apache/airflow:2.8.1-python3.11
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow_db
+    AIRFLOW__CORE__FERNET_KEY: "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
+    # App DB connection (used by scripts)
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: "5432"
+    POSTGRES_DB: teleflow_db
+    POSTGRES_USER: teleflow
+    POSTGRES_PASSWORD: teleflow123
+    # dbt
+    DBT_DB_HOST: postgres
+    DBT_DB_USER: teleflow
+    DBT_DB_PASSWORD: teleflow123
+    # Spark
+    SPARK_HOME: /opt/spark
+    PATH: "/opt/spark/bin:/home/airflow/.local/bin:${PATH}"
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags
+    - ./airflow/logs:/opt/airflow/logs
+    - ./spark/jobs:/opt/airflow/spark/jobs
+    - ./dbt/teleflow:/opt/airflow/dbt/teleflow
+    - ./scripts:/opt/airflow/scripts
+    - ./data:/opt/airflow/data
+    - airflow_plugins:/opt/airflow/plugins
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+
+services:
+
+  # ── PostgreSQL ───────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:15-alpine
+    container_name: teleflow_postgres
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/init_db.sql:/docker-entrypoint-initdb.d/init_db.sql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 10s
+
+  # ── Airflow Init ─────────────────────────────────────────────────────────────
+  airflow-init:
+    <<: *airflow-common
+    container_name: teleflow_airflow_init
+    command: >
+      bash -c "
+        pip install --quiet dbt-postgres pyspark pandas pyarrow psycopg2-binary &&
+        airflow db migrate &&
+        airflow users create
+          --username admin
+          --firstname TeleFlow
+          --lastname Admin
+          --role Admin
+          --email admin@teleflow.io
+          --password admin
+      "
+    restart: on-failure
+
+  # ── Airflow Webserver ────────────────────────────────────────────────────────
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: teleflow_airflow_webserver
+    command: webserver
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  # ── Airflow Scheduler ────────────────────────────────────────────────────────
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: teleflow_airflow_scheduler
+    command: scheduler
+    restart: unless-stopped
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  postgres_data:
+  airflow_plugins:

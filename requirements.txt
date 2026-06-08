@@ -1,0 +1,21 @@
+# TeleFlow — Python dependencies
+# Install inside Airflow container via the init service,
+# or locally for development.
+
+# Core pipeline
+pyspark==3.5.1
+apache-airflow==2.8.1
+dbt-core==1.7.0
+dbt-postgres==1.7.0
+
+# Data loading
+pandas==2.2.0
+pyarrow==15.0.0          # Parquet read/write
+psycopg2-binary==2.9.9   # Postgres driver
+
+# CDR generation
+faker==22.6.0
+
+# Dev / testing
+pytest==8.0.0
+great-expectations==0.18.10   # optional data quality layer

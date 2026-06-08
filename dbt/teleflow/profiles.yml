@@ -1,0 +1,13 @@
+teleflow:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('DBT_DB_HOST', 'postgres') }}"
+      user: "{{ env_var('DBT_DB_USER', 'teleflow') }}"
+      password: "{{ env_var('DBT_DB_PASSWORD', 'teleflow123') }}"
+      port: 5432
+      dbname: teleflow_db
+      schema: public
+      threads: 4
+      connect_timeout: 10

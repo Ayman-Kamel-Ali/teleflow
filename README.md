@@ -1,11 +1,11 @@
-# 📡 TeleFlow — CDR Analytics Pipeline
+#  TeleFlow — CDR Analytics Pipeline
 
 > **End-to-end batch data engineering project** simulating a real telecom CDR processing pipeline.  
 > Stack: **Apache Spark · Apache Airflow · dbt · PostgreSQL · Docker**
 
 ---
 
-## 🗂️ Problem Statement
+##  Problem Statement
 
 Telecom operators like Vodafone Egypt generate **hundreds of millions of Call Detail Records (CDRs)** every day. Raw CDRs are unusable for business decisions — they need to be ingested, cleaned, enriched, and aggregated into reliable data marts that power:
 
@@ -18,7 +18,7 @@ TeleFlow models this exact pipeline on a week's worth of simulated Egyptian CDR 
 
 ---
 
-## 🏗️ Architecture
+##  Architecture
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -60,7 +60,7 @@ TeleFlow models this exact pipeline on a week's worth of simulated Egyptian CDR 
 
 ---
 
-## 📦 Project Structure
+##  Project Structure
 
 ```
 teleflow/
@@ -99,7 +99,7 @@ teleflow/
 
 ---
 
-## 🚀 Quick Start
+##  Quick Start
 
 ### Prerequisites
 - Docker Desktop (Windows: enable WSL2 backend)
@@ -174,7 +174,7 @@ ORDER BY total_attempts DESC;
 
 ---
 
-## 📊 Gold Mart Reference
+##  Gold Mart Reference
 
 | Model | Grain | Business Use Case |
 |---|---|---|
@@ -185,7 +185,7 @@ ORDER BY total_attempts DESC;
 
 ---
 
-## 🧪 Data Quality
+##  Data Quality
 
 dbt tests run automatically after every Gold model build:
 
@@ -202,7 +202,7 @@ docker exec teleflow_airflow_scheduler \
 
 ---
 
-## 🧠 Key Engineering Decisions
+##  Key Engineering Decisions
 
 | Decision | Rationale |
 |---|---|
@@ -213,15 +213,5 @@ docker exec teleflow_airflow_scheduler \
 | Idempotent writes (overwrite by partition) | Safe to re-run; critical for production pipelines |
 | Erlang traffic metric | Shows understanding of telecom-specific KPIs |
 | 3GPP voice drop rate (not overall) | Industry-standard QoS measurement, not a naive count |
-
----
-
-## 🔭 Possible Extensions
-
-- [ ] Add Kafka producer to simulate real-time CDR streaming (Confluent Cloud free tier)
-- [ ] Add Great Expectations profiling on the silver layer
-- [ ] Connect Power BI to the gold Postgres schemas
-- [ ] Add a `mart_churn_signals` model (high drop rate + declining usage)
-- [ ] Deploy on Azure / AWS free tier with Spark on EMR/Synapse
 
 ---

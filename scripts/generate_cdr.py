@@ -4,6 +4,7 @@ Generates realistic Call Detail Records for Egyptian telecom simulation.
 Produces ~500K rows across multiple daily batch files.
 """
 
+import argparse
 import csv
 import os
 import random
@@ -117,11 +118,36 @@ def generate_day(date: datetime, n_records: int) -> list[dict]:
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Generate simulated Egyptian CDRs.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--date", help="Generate one daily file for YYYY-MM-DD.")
+    mode.add_argument(
+        "--start-date",
+        default="2024-01-01",
+        help="Start date for a multi-day backfill (default: 2024-01-01).",
+    )
+    parser.add_argument(
+        "--days",
+        type=int,
+        default=NUM_DAYS,
+        help=f"Number of days in the backfill when --date is not set (default: {NUM_DAYS}).",
+    )
+    args = parser.parse_args()
+
+    if args.days < 1:
+        parser.error("--days must be a positive integer")
+
+    date_value = args.date or args.start_date
+    try:
+        start_date = datetime.strptime(date_value, "%Y-%m-%d")
+    except ValueError:
+        parser.error("date values must use YYYY-MM-DD format")
+
+    day_count = 1 if args.date else args.days
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    start_date = datetime(2024, 1, 1)
 
     total = 0
-    for day_offset in range(NUM_DAYS):
+    for day_offset in range(day_count):
         date = start_date + timedelta(days=day_offset)
         date_str = date.strftime("%Y-%m-%d")
         filepath = OUTPUT_DIR / f"cdr_{date_str}.csv"

@@ -33,6 +33,9 @@ with route_daily as (
         max(call_start_ts)                                      as last_call_ts
 
     from {{ source('silver_cdr', 'cdr_silver') }}
+    {% if var('processing_date', none) %}
+    where ingestion_date = '{{ var("processing_date") }}'
+    {% endif %}
     group by
         caller_msisdn,
         callee_msisdn,

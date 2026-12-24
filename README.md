@@ -71,7 +71,8 @@ teleflow/
 │   └── dags/
 │       └── teleflow_cdr_pipeline.py   # Main Airflow DAG
 ├── docs/
-│   └── reproduction.md                # Local run and evidence capture guide
+│   ├── reproduction.md                # Local run and evidence capture guide
+│   └── teleflow_architecture.svg      # Architecture diagram used at the top
 ├── spark/
 │   └── jobs/
 │       ├── bronze_ingest.py           # Raw CSV → Bronze Parquet
@@ -101,8 +102,11 @@ teleflow/
 │   ├── bronze/                        # Spark Parquet output
 │   ├── silver/                        # Spark Parquet output
 │   └── quarantine/                    # Malformed source rows from Bronze
-├── docker-compose.yml
-└── requirements.txt
+├── tests/
+│   └── test_pipeline_logic.py         # pytest checks for the enrichment helpers
+├── Dockerfile                         # Airflow 2.8.1 image with a Spark 3.5.1 client
+├── docker-compose.yml                 # PostgreSQL, Airflow init, webserver, scheduler
+└── requirements.txt                   # Pinned Python dependencies
 ```
 
 ---
@@ -113,6 +117,8 @@ teleflow/
 - Docker Desktop (Windows: enable WSL2 backend)
 - 8 GB RAM allocated to Docker
 
+Pinned versions, all set in `Dockerfile`, `docker-compose.yml` and `requirements.txt`: Airflow **2.8.1** on Python 3.11 with the LocalExecutor, Spark **3.5.1**, dbt-core and dbt-postgres **1.7.0**, PostgreSQL **15**.
+
 ### 1. Clone and start the stack
 
 ```bash
@@ -120,7 +126,7 @@ git clone https://github.com/Ayman-Kamel-Ali/teleflow.git
 cd teleflow
 
 # Create data directories
-mkdir -p data/raw data/bronze data/silver
+mkdir -p data/raw data/bronze data/silver data/quarantine
 
 # Start all services
 docker compose up -d --build
@@ -195,13 +201,16 @@ ORDER BY total_attempts DESC;
 
 ##  Data Quality
 
-dbt tests run automatically after every Gold model build:
+The DAG places a `dbt_test` task directly after the Gold models, and the tests themselves are defined in the dbt project:
 
-- **`not_null`** on all primary keys and critical fields
-- **`unique`** on `cdr_id` at the silver source
-- **`accepted_values`** for `call_type`, `call_status`, `sla_status`, `fraud_flag`
+- **`not_null`** on all primary keys and critical fields — `dbt/teleflow/models/gold/schema.yml`
+- **`unique`** on `cdr_id` at the silver source — `dbt/teleflow/models/silver/sources.yml`
+- **`accepted_values`** for `call_type`, `call_status`, `sla_status`, `fraud_flag` — the same two files
+- a singular integrity test on `mart_cell_hourly_load` that recomputes the drop rate and checks the call counts add up — `dbt/teleflow/tests/mart_cell_hourly_load_integrity.sql`
 
-Run tests manually:
+The tests are declared in code; this repository does not contain a captured `dbt test` run.
+
+Run the tests manually:
 
 ```bash
 docker exec teleflow_airflow_scheduler \

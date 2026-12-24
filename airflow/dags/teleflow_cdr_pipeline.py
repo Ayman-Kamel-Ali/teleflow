@@ -2,15 +2,13 @@
 TeleFlow — Airflow DAG
 Full CDR pipeline: Generate → Bronze (Spark) → Silver (Spark) → Gold (dbt) → dbt test
 
-Schedule: Daily at 02:00 Cairo time (handles previous day's CDR batch)
+Schedule: Daily at 02:00 UTC (configured by `0 2 * * *`; processes the logical date)
 """
 
 from datetime import datetime, timedelta
 
 from airflow import DAG
 from airflow.operators.bash import BashOperator
-from airflow.operators.python import PythonOperator
-from airflow.utils.dates import days_ago
 
 # ── Default args ───────────────────────────────────────────────────────────────
 DEFAULT_ARGS = {
@@ -39,8 +37,7 @@ SPARK_CONF = (
 # ── Helper: derive processing date from execution date ─────────────────────────
 def get_processing_date(execution_date) -> str:
     """
-    For a daily batch pipeline, we process the previous day's data.
-    In backfill mode, Airflow passes the actual logical date.
+    For each DAG run, Airflow passes its logical date, including during backfills.
     """
     return execution_date.strftime("%Y-%m-%d")
 

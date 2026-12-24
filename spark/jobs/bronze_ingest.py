@@ -33,11 +33,13 @@ CDR_RAW_SCHEMA = StructType([
     StructField("roaming_flag",     IntegerType(), nullable=True),
     StructField("call_status",      StringType(),  nullable=True),
     StructField("ingestion_date",   StringType(),  nullable=True),
+    StructField("_corrupt_record", StringType(), nullable=True),
 ])
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 RAW_BASE_PATH    = "/opt/airflow/data/raw"
 BRONZE_BASE_PATH = "/opt/airflow/data/bronze"
+QUARANTINE_BASE_PATH = "/opt/airflow/data/quarantine"
 
 
 def build_spark() -> SparkSession:
@@ -46,6 +48,27 @@ def build_spark() -> SparkSession:
         .appName("TeleFlow-Bronze-Ingest")
         .config("spark.sql.sources.partitionOverwriteMode", "dynamic")
         .getOrCreate()
+    )
+
+
+def split_corrupt_records(df):
+    """Separate parser-rejected CSV rows from records safe for the bronze zone."""
+    if "_corrupt_record" not in df.columns:
+        raise ValueError("input schema must include the _corrupt_record field")
+
+    rejected = df.filter(F.col("_corrupt_record").isNotNull())
+    accepted = df.filter(F.col("_corrupt_record").isNull()).drop("_corrupt_record")
+    return accepted, rejected
+
+
+def write_quarantine(df, date_str: str, output_path=QUARANTINE_BASE_PATH):
+    """Persist malformed source rows separately, retaining the original raw line."""
+    (
+        df.withColumn("ingestion_date", F.lit(date_str))
+        .write
+        .mode("append")
+        .partitionBy("ingestion_date")
+        .parquet(str(output_path))
     )
 
 
@@ -60,7 +83,7 @@ def run(date_str: str):
     df_raw = (
         spark.read
         .option("header", "true")
-        .option("mode", "PERMISSIVE")           # don't fail on bad rows
+        .option("mode", "PERMISSIVE")
         .option("columnNameOfCorruptRecord", "_corrupt_record")
         .schema(CDR_RAW_SCHEMA)
         .csv(input_path)
@@ -69,29 +92,26 @@ def run(date_str: str):
     raw_count = df_raw.count()
     print(f"[Bronze] Raw records read: {raw_count:,}")
 
-    # ── Cast & enrich ──────────────────────────────────────────────────────────
+    # ── Preserve malformed rows before dropping them from bronze ───────────────
+    df_accepted, df_quarantine = split_corrupt_records(df_raw)
+    write_quarantine(df_quarantine, date_str)
+    print(
+        f"[Bronze] Corrupt rows, if present, are preserved under "
+        f"{QUARANTINE_BASE_PATH}/ingestion_date={date_str}/"
+    )
+
+    # ── Cast & enrich accepted rows ────────────────────────────────────────────
     df_bronze = (
-        df_raw
-        # Parse timestamp string → proper timestamp
+        df_accepted
         .withColumn(
             "call_start_ts",
             F.to_timestamp(F.col("call_start_ts"), "yyyy-MM-dd HH:mm:ss")
         )
-        # Derive hour for partitioning-friendly aggregations later
         .withColumn("call_hour", F.hour(F.col("call_start_ts")))
-        # Audit columns
         .withColumn("bronze_ingested_at", F.current_timestamp())
         .withColumn("source_file", F.lit(f"cdr_{date_str}.csv"))
-        # Partition key
         .withColumn("ingestion_date", F.lit(date_str))
     )
-
-    # ── Reject corrupt rows ────────────────────────────────────────────────────
-    if "_corrupt_record" in df_bronze.columns:
-        corrupt_count = df_bronze.filter(F.col("_corrupt_record").isNotNull()).count()
-        if corrupt_count > 0:
-            print(f"[Bronze] WARNING: {corrupt_count} corrupt records found — quarantined.")
-        df_bronze = df_bronze.drop("_corrupt_record")
 
     # ── Write Parquet, partitioned by ingestion_date ───────────────────────────
     output_path = BRONZE_BASE_PATH

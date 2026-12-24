@@ -1,7 +1,7 @@
 """
 TeleFlow CDR Generator
 Generates realistic Call Detail Records for Egyptian telecom simulation.
-Produces ~500K rows across multiple daily batch files.
+Produces 500K rows per day, or 3.5M across the seven-day default backfill.
 """
 
 import argparse
@@ -14,7 +14,7 @@ from pathlib import Path
 
 # ── Config ────────────────────────────────────────────────────────────────────
 NUM_DAYS = 7
-RECORDS_PER_DAY = 500_000          # ~500K total
+RECORDS_PER_DAY = 500_000          # 3.5M across seven default days
 OUTPUT_DIR = Path("/opt/airflow/data/raw")
 SEED = 42
 

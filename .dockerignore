@@ -1,0 +1,9 @@
+.git
+.github
+__pycache__/
+*.py[cod]
+.pytest_cache/
+airflow/logs/
+data/
+dbt/teleflow/logs/
+dbt/teleflow/target/

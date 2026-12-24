@@ -1,0 +1,18 @@
+# Runtime data and logs
+/data/
+/airflow/logs/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# dbt artifacts
+dbt/teleflow/target/
+dbt/teleflow/dbt_packages/
+dbt/teleflow/logs/
+
+# Test artifacts
+.pytest_cache/
+.coverage

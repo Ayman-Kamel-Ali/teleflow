@@ -14,7 +14,7 @@ Telecom operators like Vodafone Egypt generate **hundreds of millions of Call De
 - Revenue assurance & fraud management
 - Customer usage analytics
 
-TeleFlow models this exact pipeline on a week's worth of simulated Egyptian CDR data (~500K records/day).
+TeleFlow simulates 500,000 Egyptian CDR records per day over a seven-day backfill (3.5M records total).
 
 ---
 
@@ -23,12 +23,12 @@ TeleFlow models this exact pipeline on a week's worth of simulated Egyptian CDR 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                      Apache Airflow DAG                         │
-│  (orchestrates every task, runs daily, supports full backfill)  │
+│  (runs daily and supports a seven-day backfill)                 │
 └──────────────────────┬──────────────────────────────────────────┘
                        │
          ┌─────────────▼─────────────┐
-         │   Python CDR Generator    │  ~70K rows/day, realistic
-         │   Egyptian MSISDN data    │  Cairo/Giza cell towers
+         │   Python CDR Generator    │  500K rows/day, realistic
+         │   Egyptian MSISDN data    │  3.5M across 7 days
          └─────────────┬─────────────┘
                        │  raw CSV
          ┌─────────────▼─────────────┐
@@ -67,6 +67,8 @@ teleflow/
 ├── airflow/
 │   └── dags/
 │       └── teleflow_cdr_pipeline.py   # Main Airflow DAG
+├── docs/
+│   └── reproduction.md                # Local run and evidence capture guide
 ├── spark/
 │   └── jobs/
 │       ├── bronze_ingest.py           # Raw CSV → Bronze Parquet
@@ -75,6 +77,8 @@ teleflow/
 │   └── teleflow/
 │       ├── dbt_project.yml
 │       ├── profiles.yml
+│       ├── tests/
+│       │   └── mart_cell_hourly_load_integrity.sql
 │       └── models/
 │           ├── silver/
 │           │   └── sources.yml        # Silver source definition + tests
@@ -92,7 +96,8 @@ teleflow/
 ├── data/                              # Created at runtime
 │   ├── raw/                           # Generated CSVs
 │   ├── bronze/                        # Spark Parquet output
-│   └── silver/                        # Spark Parquet output
+│   ├── silver/                        # Spark Parquet output
+│   └── quarantine/                    # Malformed source rows from Bronze
 ├── docker-compose.yml
 └── requirements.txt
 ```
@@ -115,9 +120,9 @@ cd teleflow
 mkdir -p data/raw data/bronze data/silver
 
 # Start all services
-docker compose up -d
+docker compose up -d --build
 
-# Watch init logs (takes ~2 min first time)
+# Watch init logs until the service setup finishes
 docker compose logs -f airflow-init
 ```
 

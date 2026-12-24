@@ -9,7 +9,10 @@ version: "3.8"
 #   Open Spark UI:   http://localhost:8081
 
 x-airflow-common: &airflow-common
-  image: apache/airflow:2.8.1-python3.11
+  image: teleflow-airflow:2.8.1
+  build:
+    context: .
+    dockerfile: Dockerfile
   environment: &airflow-env
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow_db
@@ -70,7 +73,6 @@ services:
     container_name: teleflow_airflow_init
     command: >
       bash -c "
-        pip install --quiet dbt-postgres pyspark pandas pyarrow psycopg2-binary &&
         airflow db migrate &&
         airflow users create
           --username admin

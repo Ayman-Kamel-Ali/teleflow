@@ -39,6 +39,9 @@ with daily_tower as (
         count(distinct caller_msisdn)                                  as unique_callers
 
     from {{ source('silver_cdr', 'cdr_silver') }}
+    {% if var('processing_date', none) %}
+    where ingestion_date = '{{ var("processing_date") }}'
+    {% endif %}
     group by cell_tower_id, city, ingestion_date
 ),
 

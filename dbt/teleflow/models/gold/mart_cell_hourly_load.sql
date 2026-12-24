@@ -25,6 +25,9 @@ with all_events as (
         duration_seconds,
         roaming_flag
     from {{ source('silver_cdr', 'cdr_silver') }}
+    {% if var('processing_date', none) %}
+    where ingestion_date = '{{ var("processing_date") }}'
+    {% endif %}
 ),
 
 hourly as (
@@ -65,10 +68,8 @@ with_kpis as (
     select
         *,
         -- Drop Rate % — key QoS SLA metric
-        case
-            when connected_calls = 0 then 0
-            else round(dropped_calls::numeric / nullif(total_attempts, 0) * 100, 2)
-        end                                                         as drop_rate_pct,
+        round(dropped_calls::numeric / nullif(total_attempts, 0) * 100, 2)
+                                                                    as drop_rate_pct,
 
         -- Call Success Rate %
         round(connected_calls::numeric / nullif(total_attempts, 0) * 100, 2)

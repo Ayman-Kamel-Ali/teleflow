@@ -13,7 +13,7 @@ from pathlib import Path
 
 # ── Config ────────────────────────────────────────────────────────────────────
 NUM_DAYS = 7
-RECORDS_PER_DAY = 70_000          # ~500K total
+RECORDS_PER_DAY = 500_000          # ~500K total
 OUTPUT_DIR = Path("/opt/airflow/data/raw")
 SEED = 42
 

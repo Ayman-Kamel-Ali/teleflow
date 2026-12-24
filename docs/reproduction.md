@@ -1,6 +1,6 @@
 # Reproduce a pipeline run
 
-These steps let you run the stack locally and capture real run evidence. No runtime results are included in this repository yet.
+These steps let you run the stack locally and capture real run evidence.
 
 ## Start the stack
 

@@ -17,6 +17,9 @@ with base as (
     select *
     from {{ source('silver_cdr', 'cdr_silver') }}
     where call_status = 'CONNECTED'        -- only billable events
+    {% if var('processing_date', none) %}
+    and ingestion_date = '{{ var("processing_date") }}'
+    {% endif %}
 ),
 
 aggregated as (

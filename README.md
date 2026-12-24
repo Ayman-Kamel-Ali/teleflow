@@ -1,5 +1,8 @@
 #  TeleFlow — CDR Analytics Pipeline
 
+![TeleFlow architecture: Python CDR generator to Spark bronze to Spark silver to PostgreSQL to dbt gold marts, orchestrated by Apache Airflow and run with Docker](docs/teleflow_architecture.svg)
+
+
 > **End-to-end batch data engineering project** simulating a real telecom CDR processing pipeline.  
 > Stack: **Apache Spark · Apache Airflow · dbt · PostgreSQL · Docker**
 

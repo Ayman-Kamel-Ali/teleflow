@@ -24,10 +24,21 @@ docker exec teleflow_airflow_scheduler \
 
 The generator writes 500,000 simulated records per logical date. The backfill covers seven dates. Runtime depends on your machine and Docker resources.
 
+Catchup is off, so this backfill is the deliberate way to run history. To see the quarantine
+path work, generate one day with a share of malformed rows first, then run that date:
+
+```bash
+docker exec teleflow_airflow_scheduler \
+  python /opt/airflow/scripts/generate_cdr.py --date 2024-01-03 --malformed-rate 0.002
+```
+
+Those rows land in `data/quarantine/`, the `quarantine_retry` task re-checks them in the same
+run, and its log ends with a `QUARANTINE_RETRY_SUMMARY` line carrying the counts.
+
 ## Capture evidence after the run finishes
 
 - The Airflow graph for the backfill, with task states and run dates visible.
-- The task logs for CDR generation, Bronze ingest, Silver transform, the Postgres loader, `dbt run`, and `dbt test`.
+- The task logs for CDR generation, Bronze ingest, Silver transform, the Postgres loader, the quarantine retry, `dbt run`, and `dbt test`.
 - The dbt test summary, including the hourly call-total and drop-rate integrity test.
 - Sample output from each Gold mart, with the query and returned rows visible:
 

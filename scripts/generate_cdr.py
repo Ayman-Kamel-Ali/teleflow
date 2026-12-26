@@ -58,6 +58,77 @@ SUBSCRIBER_POOL = [random_msisdn() for _ in range(NUM_SUBSCRIBERS)]
 FRAUD_CANDIDATES = random.sample(SUBSCRIBER_POOL, 30)
 
 
+# ── Fault injection (off by default) ──────────────────────────────────────────
+# A normal run writes clean rows only, so the bronze quarantine stays empty and
+# the quarantine retry has nothing to do. `--malformed-rate` corrupts a share of
+# the rows on purpose, using only the kinds the CSV reader rejects: those land in
+# `data/quarantine/`, where `spark/jobs/quarantine_retry.py` re-checks them.
+#
+#   python scripts/generate_cdr.py --date 2024-01-01 --malformed-rate 0.002
+#   python scripts/generate_cdr.py --date 2024-01-01 --malformed-rate 0.01 \
+#       --malformed-mix "extra_field:0.5,bad_integer:0.5"
+#
+# Kinds the reader accepts but silver rejects (an unknown enum, a bad timestamp,
+# padded values) are deliberately not injected: bronze lets them through and
+# silver drops them without a trace, so they would not exercise the quarantine.
+MALFORMED_KINDS = ("extra_field", "trailing_comma", "bad_integer", "bad_flag", "short_line")
+DEFAULT_MALFORMED_MIX = "extra_field:0.35,bad_integer:0.25,bad_flag:0.2,trailing_comma:0.1,short_line:0.1"
+
+# Field positions used by the corruptions below (same order as generate_day).
+DURATION_INDEX = 4
+ROAMING_INDEX = 7
+
+
+def parse_malformed_mix(spec: str) -> dict:
+    """Parse `kind:weight,kind:weight` into a weight map."""
+    weights = {}
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if ":" not in part:
+            raise ValueError(f"malformed mix entry '{part}' must look like kind:weight")
+        kind, _, weight = part.partition(":")
+        kind = kind.strip()
+        if kind not in MALFORMED_KINDS:
+            raise ValueError(
+                f"unknown malformed kind '{kind}'; choose from {', '.join(MALFORMED_KINDS)}"
+            )
+        value = float(weight)
+        if value <= 0:
+            raise ValueError(f"weight for '{kind}' must be greater than zero")
+        weights[kind] = value
+    if not weights:
+        raise ValueError("malformed mix is empty")
+    return weights
+
+
+def corrupt_row(values: list, kind: str) -> str:
+    """
+    Return one raw CSV line that the bronze reader rejects.
+
+    Values produced by this generator never contain a comma or a quote, so the
+    line can be built by joining them; the guard keeps that assumption honest.
+    """
+    if kind not in MALFORMED_KINDS:
+        raise ValueError(f"unknown malformed kind '{kind}'")
+    if any("," in value or '"' in value for value in values):
+        raise ValueError("generator values must not contain commas or quotes")
+
+    row = list(values)
+    if kind == "extra_field":
+        row = row + ["EXTRA"]
+    elif kind == "trailing_comma":
+        return ",".join(row) + ","
+    elif kind == "bad_integer":
+        row[DURATION_INDEX] = "not_a_number"
+    elif kind == "bad_flag":
+        row[ROAMING_INDEX] = "yes"
+    elif kind == "short_line":
+        row = row[:5]
+    return ",".join(row)
+
+
 def generate_duration(call_type: str, status: str) -> int:
     if status in ("BUSY", "NO_ANSWER"):
         return 0
@@ -132,10 +203,39 @@ def main():
         default=NUM_DAYS,
         help=f"Number of days in the backfill when --date is not set (default: {NUM_DAYS}).",
     )
+    parser.add_argument(
+        "--malformed-rate",
+        type=float,
+        default=0.0,
+        help=(
+            "Fraction of rows to corrupt on purpose so the quarantine path has work "
+            "(default 0.0, off)."
+        ),
+    )
+    parser.add_argument(
+        "--malformed-mix",
+        default=DEFAULT_MALFORMED_MIX,
+        help=(
+            "Which faults to inject and in what proportion, as kind:weight pairs "
+            f"(default {DEFAULT_MALFORMED_MIX})"
+        ),
+    )
     args = parser.parse_args()
 
     if args.days < 1:
         parser.error("--days must be a positive integer")
+
+    if not 0.0 <= args.malformed_rate < 1.0:
+        parser.error("--malformed-rate must be at least 0 and below 1")
+
+    malformed_rate = args.malformed_rate
+    if malformed_rate > 0:
+        try:
+            malformed_weights = parse_malformed_mix(args.malformed_mix)
+        except ValueError as error:
+            parser.error(str(error))
+    else:
+        malformed_weights = {}
 
     date_value = args.date or args.start_date
     try:
@@ -147,6 +247,7 @@ def main():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     total = 0
+    total_malformed = 0
     for day_offset in range(day_count):
         date = start_date + timedelta(days=day_offset)
         date_str = date.strftime("%Y-%m-%d")
@@ -156,15 +257,29 @@ def main():
         # Shuffle so records aren't time-ordered (realistic raw dump)
         random.shuffle(rows)
 
+        fieldnames = list(rows[0].keys())
+        malformed = 0
         with open(filepath, "w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=rows[0].keys())
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
             writer.writeheader()
-            writer.writerows(rows)
+            for row in rows:
+                if malformed_weights and random.random() < malformed_rate:
+                    kind = random.choices(
+                        list(malformed_weights), weights=list(malformed_weights.values())
+                    )[0]
+                    f.write(corrupt_row([str(row[name]) for name in fieldnames], kind) + "\n")
+                    malformed += 1
+                else:
+                    writer.writerow(row)
 
         total += len(rows)
-        print(f"  ✓ {filepath.name}  ({len(rows):,} records)")
+        total_malformed += malformed
+        suffix = f", {malformed:,} malformed" if malformed_weights else ""
+        print(f"  ✓ {filepath.name}  ({len(rows):,} records{suffix})")
 
     print(f"\nTotal CDR records generated: {total:,}")
+    if malformed_weights:
+        print(f"Malformed rows injected: {total_malformed:,} ({malformed_rate:.2%} of rows)")
     print(f"Output directory: {OUTPUT_DIR}")
 
 

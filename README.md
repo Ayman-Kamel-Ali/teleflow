@@ -75,8 +75,9 @@ teleflow/
 │   └── teleflow_architecture.svg      # Architecture diagram used at the top
 ├── spark/
 │   └── jobs/
-│       ├── bronze_ingest.py           # Raw CSV → Bronze Parquet
-│       └── silver_transform.py        # Bronze → Silver (clean + enrich)
+│       ├── bronze_ingest.py           # Raw CSV → Bronze Parquet (quarantines bad rows)
+│       ├── silver_transform.py        # Bronze → Silver (clean + enrich)
+│       └── quarantine_retry.py        # Retry quarantined rows against current rules
 ├── dbt/
 │   └── teleflow/
 │       ├── dbt_project.yml
@@ -93,7 +94,7 @@ teleflow/
 │               ├── mart_top_routes.sql
 │               └── schema.yml         # Gold model tests
 ├── scripts/
-│   ├── generate_cdr.py                # CDR simulator
+│   ├── generate_cdr.py                # CDR simulator (optional malformed rows)
 │   └── load_silver_postgres.py        # Parquet → Postgres loader
 ├── docker/
 │   └── init_db.sql                    # DB + schema init
@@ -101,9 +102,11 @@ teleflow/
 │   ├── raw/                           # Generated CSVs
 │   ├── bronze/                        # Spark Parquet output
 │   ├── silver/                        # Spark Parquet output
-│   └── quarantine/                    # Malformed source rows from Bronze
+│   └── quarantine/                    # Malformed source rows, retry state and run audit
 ├── tests/
-│   └── test_pipeline_logic.py         # pytest checks for the enrichment helpers
+│   ├── test_pipeline_logic.py         # pytest checks for the enrichment helpers
+│   ├── test_quarantine_retry.py       # pytest checks for the quarantine retry path
+│   └── test_generate_cdr.py           # pytest checks for the fault injection
 ├── Dockerfile                         # Airflow 2.8.1 image with a Spark 3.5.1 client
 ├── docker-compose.yml                 # PostgreSQL, Airflow init, webserver, scheduler
 └── requirements.txt                   # Pinned Python dependencies
@@ -144,6 +147,9 @@ Password: admin
 ```
 
 ### 3. Trigger the pipeline
+
+Catchup is off, so unpausing the DAG runs only the next scheduled date. History is
+replayed on purpose with a backfill:
 
 In the Airflow UI:
 - Find `teleflow_cdr_pipeline`
@@ -201,7 +207,10 @@ ORDER BY total_attempts DESC;
 
 ##  Data Quality
 
-The DAG places a `dbt_test` task directly after the Gold models, and the tests themselves are defined in the dbt project:
+The DAG places a `dbt_test` task directly after the Gold models. It runs `dbt test` with no
+model selection, so the source tests on `silver.cdr_silver` and the singular integrity test
+run alongside the tests on the Gold models. Selecting `gold` alone would have skipped the
+source tests. The tests themselves are defined in the dbt project:
 
 - **`not_null`** on all primary keys and critical fields — `dbt/teleflow/models/gold/schema.yml`
 - **`unique`** on `cdr_id` at the silver source — `dbt/teleflow/models/silver/sources.yml`
@@ -219,6 +228,87 @@ docker exec teleflow_airflow_scheduler \
 
 ---
 
+##  Quarantine Lifecycle
+
+Bronze never drops a record it cannot parse. `spark_bronze_ingest` splits the raw CSV into
+accepted rows and rejected rows, and appends the rejected ones to
+`data/quarantine/ingestion_date=YYYY-MM-DD/` together with the original raw line and the
+lifecycle columns below.
+
+| Column | Meaning |
+|---|---|
+| `_corrupt_record` | The original raw line, so nothing is lost |
+| `rejection_reason` | Why bronze rejected it at ingest (`csv_parse_error`) |
+| `attempt_count` | How many retry passes have looked at this record |
+| `status` | `QUARANTINED`, `ACCEPTED` or `EXHAUSTED` |
+| `first_quarantined_at`, `last_attempt_at` | When it was first seen and when it was last retried |
+| `last_rejection_reason` | Why the most recent retry pass still refused it |
+
+`quarantine_retry` (`spark/jobs/quarantine_retry.py`, the Airflow task after
+`load_silver_to_postgres` and before the gold models) then works that queue:
+
+1. reads the date's quarantined raw lines with the reason each one was rejected;
+2. re-parses each line, undoing batch-level damage first (byte-order mark, CRLF line
+   endings, padded fields, one stray trailing delimiter), then re-validates it against the
+   *current* rules. The enum sets, the duration cap and the enrichment functions are
+   imported from `silver_transform`, so the retry cannot drift from the pipeline;
+3. loads the records that now pass into the silver zone and reloads that date's silver
+   table, so the gold models in the same run include them. Retried rows keep
+   `source_file = 'quarantine_retry'`, so they stay traceable in silver;
+4. rewrites the quarantine partition: a record that passes is marked `ACCEPTED`, one that
+   still fails stays `QUARANTINED` with `attempt_count + 1`, and after `--max-attempts`
+   (default 3) it is marked `EXHAUSTED` and left for a person to look at;
+5. appends one audit record per run to `data/quarantine/_audit/retry_runs.jsonl` and prints
+   a `QUARANTINE_RETRY_SUMMARY` line with the counts: rows read, unique records, accepted,
+   newly accepted, still quarantined, exhausted, rejects by reason, and rows in the silver
+   partition after the merge.
+
+A retried record is only ever loaded once. Accepted rows are matched on `cdr_id` when the
+silver partition is merged, and the Postgres reload replaces the whole date (delete +
+insert), so running the job twice for the same date leaves the silver zone and the table
+unchanged. Records that pass stay in the quarantine zone marked `ACCEPTED` instead of being
+deleted, so a full rebuild of the date can pick them up again.
+
+A normal run produces no rejects, because the generator only writes clean rows. To give the
+quarantine something to work on, corrupt a share of the rows on purpose:
+
+```bash
+# 0.2% of rows malformed, mixed across the injected fault kinds
+python scripts/generate_cdr.py --date 2024-01-03 --malformed-rate 0.002
+
+# only two kinds, in equal proportion
+python scripts/generate_cdr.py --date 2024-01-03 --malformed-rate 0.01 \
+  --malformed-mix "extra_field:0.5,bad_integer:0.5"
+```
+
+The injection is off by default. It only emits faults the CSV reader rejects (an extra
+field, a trailing comma, a non-integer duration or roaming flag, a truncated line), because
+those are the rows bronze quarantines; a bad enum or timestamp is accepted by bronze and
+dropped later in silver, so it would not exercise this path.
+
+Run the retry on its own, or dry-run it to see what would pass without writing anything:
+
+```bash
+docker exec teleflow_airflow_scheduler \
+  spark-submit --master local[*] /opt/airflow/spark/jobs/quarantine_retry.py --date 2024-01-03
+
+docker exec teleflow_airflow_scheduler \
+  spark-submit --master local[*] /opt/airflow/spark/jobs/quarantine_retry.py --date 2024-01-03 --dry-run
+```
+
+The retry logic is covered by `tests/test_quarantine_retry.py`: the parsing, reason codes,
+record identity, attempt counting and rule wiring, plus an end-to-end run against a
+temporary quarantine and silver zone that checks the second pass loads nothing twice. Like
+the rest of the repository, the Docker stack and the Airflow DAG have not been run end to
+end, so there is no captured retry run to point at.
+
+Known limits: one date's quarantined records are collected on the driver, which is fine at
+this volume but would need a distributed pass at real scale; and an already-accepted record
+is re-checked on every run, so tightening a rule later flips it back to `QUARANTINED`
+without removing the row already loaded in silver.
+
+---
+
 ##  Key Engineering Decisions
 
 | Decision | Rationale |
@@ -226,8 +316,9 @@ docker exec teleflow_airflow_scheduler \
 | Medallion architecture (Bronze/Silver/Gold) | Industry standard at telcos; easy to audit at each layer |
 | Spark for Bronze/Silver | Scales to real CDR volumes (hundreds of millions); familiar to DE interviewers |
 | dbt for Gold | Clear SQL lineage, built-in testing, auto-generated docs |
-| Airflow with catchup=True | Realistic batch pipeline; supports backfill for historical CDR loads |
+| Airflow with catchup disabled | Unpausing runs only the next scheduled date; a three-year catchup at 500k records a run would bury the stack. History is replayed deliberately with `airflow dags backfill` |
 | Idempotent writes (overwrite by partition) | Safe to re-run; critical for production pipelines |
+| Quarantine with a retry path, not a drop | A bad batch is recoverable; rejects are kept with their reason, re-validated against the current rules and retried idempotently |
 | Erlang traffic metric | Shows understanding of telecom-specific KPIs |
 | 3GPP voice drop rate (not overall) | Industry-standard QoS measurement, not a naive count |
 

@@ -40,6 +40,12 @@ RAW_BASE_PATH    = "/opt/airflow/data/raw"
 BRONZE_BASE_PATH = "/opt/airflow/data/bronze"
 QUARANTINE_BASE_PATH = "/opt/airflow/data/quarantine"
 
+# Quarantine lifecycle columns. The values match spark/jobs/quarantine_retry.py
+# (asserted by tests/test_quarantine_retry.py); they are repeated here rather
+# than imported because this job is launched as a script, not as a package.
+QUARANTINE_REASON_CSV_PARSE = "csv_parse_error"
+QUARANTINE_STATUS_PENDING   = "QUARANTINED"
+
 
 def build_spark() -> SparkSession:
     return (
@@ -61,9 +67,21 @@ def split_corrupt_records(df):
 
 
 def write_quarantine(df, date_str: str, output_path=QUARANTINE_BASE_PATH):
-    """Persist malformed source rows separately, retaining the original raw line."""
+    """
+    Persist malformed source rows separately, retaining the original raw line.
+
+    Each row also carries the reason it was rejected and the lifecycle columns
+    the quarantine retry job (`quarantine_retry.py`) maintains: how many retry
+    attempts it has had, its status, and when it was first and last seen.
+    """
     (
         df.withColumn("ingestion_date", F.lit(date_str))
+        .withColumn("rejection_reason", F.lit(QUARANTINE_REASON_CSV_PARSE))
+        .withColumn("attempt_count", F.lit(0))
+        .withColumn("status", F.lit(QUARANTINE_STATUS_PENDING))
+        .withColumn("first_quarantined_at", F.current_timestamp())
+        .withColumn("last_attempt_at", F.lit(None).cast("timestamp"))
+        .withColumn("last_rejection_reason", F.lit(None).cast("string"))
         .write
         .mode("append")
         .partitionBy("ingestion_date")

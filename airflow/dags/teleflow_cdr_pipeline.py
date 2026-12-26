@@ -1,8 +1,12 @@
 """
 TeleFlow — Airflow DAG
-Full CDR pipeline: Generate → Bronze (Spark) → Silver (Spark) → Gold (dbt) → dbt test
+Full CDR pipeline: Generate → Bronze (Spark) → Silver (Spark) → Postgres →
+quarantine retry → Gold (dbt) → dbt test
 
 Schedule: Daily at 02:00 UTC (configured by `0 2 * * *`; processes the logical date)
+Catchup is off: unpausing runs the next scheduled date only. History is run on
+purpose with `airflow dags backfill`, which is how the seven-day simulation is
+reproduced.
 """
 
 from datetime import datetime, timedelta
@@ -48,8 +52,12 @@ with DAG(
     default_args=DEFAULT_ARGS,
     description="TeleFlow daily CDR batch pipeline: Bronze → Silver → Gold",
     schedule_interval="0 2 * * *",         # 02:00 UTC daily
+    # The start date stays at the first simulated day so the documented backfill
+    # range is valid, but catchup is off: with catchup on, unpausing in 2026 would
+    # queue three years of daily runs at 500k records each. History is run with
+    # `airflow dags backfill`, see docs/reproduction.md.
     start_date=datetime(2024, 1, 1),
-    catchup=True,                           # enables backfill for all 7 days
+    catchup=False,
     max_active_runs=1,
     tags=["teleflow", "cdr", "telecom"],
 ) as dag:
@@ -119,7 +127,28 @@ with DAG(
         """,
     )
 
-    # ── Task 5: dbt run (Gold models) ─────────────────────────────────────────
+    # ── Task 5: Retry quarantined records ─────────────────────────────────────
+    # Records bronze could not parse are kept, not dropped. This task re-checks
+    # them against the current rules, loads the ones that now pass into the
+    # silver zone, and leaves the rest quarantined with an attempt count.
+    quarantine_retry = BashOperator(
+        task_id="quarantine_retry",
+        bash_command=(
+            f"{SPARK_SUBMIT} {SPARK_CONF} "
+            f"{SPARK_JOBS_DIR}/quarantine_retry.py "
+            "--date {{ ds }}"
+        ),
+        doc_md="""
+        **Quarantine Retry**
+        - Reads the quarantined raw rows for the date, with their rejection reason
+        - Re-validates them against the current rules
+        - Loads the records that now pass and reloads the silver table for the date
+        - Rewrites the quarantine partition with updated attempt counts
+        - Idempotent: a second run for the same date loads nothing twice
+        """,
+    )
+
+    # ── Task 6: dbt run (Gold models) ─────────────────────────────────────────
     dbt_run = BashOperator(
         task_id="dbt_run_gold_models",
         bash_command=(
@@ -139,23 +168,26 @@ with DAG(
         """,
     )
 
-    # ── Task 6: dbt test ──────────────────────────────────────────────────────
+    # ── Task 7: dbt test ──────────────────────────────────────────────────────
     dbt_test = BashOperator(
         task_id="dbt_test",
         bash_command=(
             f"cd {DBT_DIR} && "
             "dbt test "
             "--profiles-dir . "
-            "--select gold "
         ),
         doc_md="""
         **dbt Tests**
-        Runs schema tests: not_null, unique, accepted_values on all gold models.
+        Runs every test in the project, with no model selection: the schema tests
+        on the gold models, the source tests on `silver.cdr_silver` (including
+        `unique` and `not_null` on `cdr_id`), and the singular integrity test on
+        `mart_cell_hourly_load`. Selecting `gold` alone would skip the source
+        tests.
         DAG fails fast if any test fails — no bad data downstream.
         """,
     )
 
-    # ── Task 7: dbt docs generate (optional, nice for portfolio) ──────────────
+    # ── Task 8: dbt docs generate (optional, nice for portfolio) ──────────────
     dbt_docs = BashOperator(
         task_id="dbt_generate_docs",
         bash_command=(
@@ -171,6 +203,7 @@ with DAG(
         >> spark_bronze
         >> spark_silver
         >> load_silver_to_postgres
+        >> quarantine_retry
         >> dbt_run
         >> dbt_test
         >> dbt_docs
